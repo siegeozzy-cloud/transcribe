@@ -1,0 +1,8 @@
+# Windows: link the C runtime statically (/MT).
+#
+# 1. sherpa-onnx ships its Windows static libs built with /MT; whisper.cpp (built by cmake-rs)
+#    follows this flag, so every C++ object agrees and the linker doesn't fail with LNK2038
+#    "RuntimeLibrary mismatch".
+# 2. Users don't need the Visual C++ Redistributable installed.
+[target.'cfg(all(windows, target_env = "msvc"))']
+rustflags = ["-C", "target-feature=+crt-static"]

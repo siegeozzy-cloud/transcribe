@@ -1,0 +1,71 @@
+[package]
+name = "transcribe"
+version = "0.3.0"
+description = "Offline transcription with speaker labels"
+authors = ["you"]
+edition = "2024"
+
+[lib]
+# The `_lib` suffix may seem redundant but it is necessary
+# to make the lib name unique and wouldn't conflict with the bin name.
+# This seems to be only an issue on Windows, see https://github.com/rust-lang/cargo/issues/8519
+name = "app_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = ["protocol-asset"] }
+tauri-plugin-opener = "2"
+tauri-plugin-dialog = "2.9.0"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+anyhow = "1.0.105"
+futures-util = "0.3.34"
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "fs", "io-util", "time", "macros"] }
+reqwest = { version = "0.13.5", default-features = false, features = ["stream", "rustls"] }
+
+# Speech-to-text (whisper.cpp). GPU backend is chosen per platform below / via features.
+whisper-rs = "0.16.0"
+# Speaker diarization, resampling (prebuilt static libs incl. onnxruntime for Win/Mac/Linux).
+sherpa-onnx = "2.0.3"
+sherpa-onnx-sys = "2.0.3"
+# Pure-Rust audio decoding, so Windows users don't need ffmpeg installed.
+symphonia = { version = "0.6.1", default-features = false, features = ["mp3", "aac", "alac", "flac", "pcm", "vorbis", "adpcm", "isomp4", "mkv", "ogg", "wav", "aiff", "caf", "opt-simd"] }
+# Unpacking the speaker segmentation model archive.
+bzip2 = "0.6.1"
+tar = "0.4.46"
+# Local library: transcripts, full-text search, people & voiceprints.
+rusqlite = { version = "0.43.0", features = ["bundled"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+whisper-rs = { version = "0.16.0", features = ["metal"] }
+
+[target.'cfg(any(target_os = "macos", windows, target_os = "linux"))'.dependencies]
+tauri-plugin-updater = "2"
+
+[features]
+# Windows/Linux GPU acceleration for Whisper. Vulkan works on NVIDIA, AMD and Intel GPUs
+# (build machine needs the Vulkan SDK). CUDA is NVIDIA-only (needs the CUDA toolkit).
+vulkan = ["whisper-rs/vulkan"]
+cuda = ["whisper-rs/cuda"]
+
+# Read the optimization guideline for more details: https://tauri.app/concept/size/#cargo-configuration
+[profile.release]
+codegen-units = 1
+lto = true
+opt-level = 3
+strip = true
+# NOTE: no `panic = "abort"`: a panic inside a transcription job should surface as an
+# error message, not kill the whole app.
+
+# Keep native/numeric deps fast even in `tauri dev` (debug builds are ~10x slower).
+[profile.dev.package.whisper-rs-sys]
+opt-level = 3
+[profile.dev.package."*"]
+opt-level = 2
+
+[dev-dependencies]
+base64 = "0.23.1"
+minisign-verify = "0.3.0"

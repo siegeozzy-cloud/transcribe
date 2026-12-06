@@ -1,0 +1,171 @@
+name: release
+
+# Builds signed installers and auto-update packages, then creates a DRAFT GitHub release.
+# Publishing the draft is what rolls the update out to users.
+#
+#   1. bump "version" in src-tauri/tauri.conf.json, src-tauri/Cargo.toml and package.json
+#   2. git tag v0.3.0 && git push origin v0.3.0
+#   3. review the draft release on GitHub and click "Publish"
+#
+# Needs the repository secrets TAURI_SIGNING_PRIVATE_KEY (contents of the private key file made by
+# `npx tauri signer generate`) and, if the key has one, TAURI_SIGNING_PRIVATE_KEY_PASSWORD.
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag, e.g. v0.3.0 (must match the app version)"
+        required: true
+
+permissions:
+  contents: write
+
+env:
+  TAG: ${{ github.event.inputs.tag || github.ref_name }}
+
+jobs:
+  build:
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          # CPU build: runs on any PC. Updates from latest.json.
+          - os: windows-latest
+            name: windows-cpu
+            features: ""
+            suffix: ""
+          # Vulkan GPU build (NVIDIA / AMD / Intel). Updates from latest-gpu.json, so it stays a GPU build.
+          - os: windows-latest
+            name: windows-gpu
+            features: vulkan
+            suffix: "-gpu"
+          - os: macos-latest
+            name: macos
+            features: ""
+            suffix: ""
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    env:
+      CARGO_TERM_COLOR: always
+      TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY }}
+      TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.TAURI_SIGNING_PRIVATE_KEY_PASSWORD }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check the signing key is configured
+        if: env.TAURI_SIGNING_PRIVATE_KEY == ''
+        shell: bash
+        run: |
+          echo "::error::Add the TAURI_SIGNING_PRIVATE_KEY repository secret (see README, Releases & updates)."
+          exit 1
+
+      - name: Check the tag matches the app version
+        shell: bash
+        run: |
+          v=$(node -p "require('./src-tauri/tauri.conf.json').version")
+          if [ "v$v" != "$TAG" ]; then
+            echo "::error::Tag $TAG doesn't match version $v in src-tauri/tauri.conf.json"
+            exit 1
+          fi
+          echo "VERSION=$v" >> "$GITHUB_ENV"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          key: release-${{ matrix.name }}
+
+      - name: Point bindgen at LLVM
+        if: runner.os == 'Windows'
+        shell: bash
+        run: echo "LIBCLANG_PATH=C:\\Program Files\\LLVM\\bin" >> "$GITHUB_ENV"
+
+      - name: Install Vulkan SDK
+        if: matrix.features == 'vulkan'
+        uses: humbletim/install-vulkan-sdk@v1.2
+        with:
+          version: latest
+          cache: true
+
+      - run: npm ci
+      - run: npm test
+
+      - name: Rust tests
+        working-directory: src-tauri
+        shell: bash
+        run: cargo test ${{ matrix.features && format('--features {0}', matrix.features) || '' }}
+
+      - name: Build signed installers
+        shell: bash
+        run: npx tauri build --config src-tauri/tauri.release.conf.json ${{ matrix.features && format('--features {0}', matrix.features) || '' }}
+
+      - name: Collect files
+        shell: bash
+        run: |
+          set -euo pipefail
+          b=src-tauri/target/release/bundle
+          mkdir -p out
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            exe=$(ls $b/nsis/*-setup.exe | head -1)
+            cp "$exe"     "out/Transcribe_${VERSION}_x64${{ matrix.suffix }}-setup.exe"
+            cp "$exe.sig" "out/Transcribe_${VERSION}_x64${{ matrix.suffix }}-setup.exe.sig"
+            cp $b/msi/*.msi "out/Transcribe_${VERSION}_x64${{ matrix.suffix }}.msi"
+          else
+            cp $b/macos/*.app.tar.gz     "out/Transcribe_${VERSION}_aarch64.app.tar.gz"
+            cp $b/macos/*.app.tar.gz.sig "out/Transcribe_${VERSION}_aarch64.app.tar.gz.sig"
+            cp $b/dmg/*.dmg "out/Transcribe_${VERSION}_aarch64.dmg"
+          fi
+          ls -la out
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ matrix.name }}
+          path: out/*
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          pattern: release-*
+          merge-multiple: true
+
+      - name: Write update manifests
+        shell: bash
+        run: |
+          set -euo pipefail
+          v="${TAG#v}"
+          base="https://github.com/${{ github.repository }}/releases/download/$TAG"
+          now=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+          notes="See https://github.com/${{ github.repository }}/releases/tag/$TAG"
+          mac="Transcribe_${v}_aarch64.app.tar.gz"
+          manifest() { # $1 = windows installer file
+            jq -n --arg v "$v" --arg d "$now" --arg n "$notes" \
+              --arg wu "$base/$1" --arg ws "$(cat "dist/$1.sig")" \
+              --arg mu "$base/$mac" --arg ms "$(cat "dist/$mac.sig")" \
+              '{version: $v, notes: $n, pub_date: $d, platforms: {
+                 "windows-x86_64": {url: $wu, signature: $ws},
+                 "darwin-aarch64": {url: $mu, signature: $ms}}}'
+          }
+          manifest "Transcribe_${v}_x64-setup.exe"     > dist/latest.json
+          manifest "Transcribe_${v}_x64-gpu-setup.exe" > dist/latest-gpu.json
+          cat dist/latest.json
+          rm dist/*.sig
+
+      - name: Create draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release create "$TAG" dist/* --draft --title "Transcribe ${TAG#v}" --generate-notes \
+            --notes "Windows: most people want **Transcribe_…_x64-setup.exe**. With an NVIDIA, AMD or Intel GPU, the **-gpu** installer is faster. Mac (Apple Silicon): the .dmg."

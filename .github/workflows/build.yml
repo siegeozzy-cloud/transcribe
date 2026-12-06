@@ -1,0 +1,88 @@
+name: build
+
+# Builds and tests on Windows (most users) and macOS, and produces installers as artifacts.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Windows, CPU only: runs on any PC.
+          - os: windows-latest
+            name: windows-cpu
+            features: ""
+          # Windows with Vulkan GPU acceleration (NVIDIA / AMD / Intel GPUs).
+          - os: windows-latest
+            name: windows-vulkan
+            features: vulkan
+          # macOS (Apple Silicon, Metal GPU).
+          - os: macos-latest
+            name: macos
+            features: ""
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    env:
+      CARGO_TERM_COLOR: always
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+          key: ${{ matrix.name }}
+
+      # whisper-rs generates bindings with libclang (preinstalled on GitHub's Windows images).
+      - name: Point bindgen at LLVM
+        if: runner.os == 'Windows'
+        shell: bash
+        run: echo "LIBCLANG_PATH=C:\\Program Files\\LLVM\\bin" >> "$GITHUB_ENV"
+
+      - name: Install Vulkan SDK
+        if: matrix.features == 'vulkan'
+        uses: humbletim/install-vulkan-sdk@v1.2
+        with:
+          version: latest
+          cache: true
+
+      - name: Install JS dependencies
+        run: npm ci
+
+      - name: Frontend tests
+        run: npm test
+
+      # Also proves the native libraries (whisper.cpp + sherpa-onnx/onnxruntime) link together,
+      # which on Windows depends on the static-CRT setting in src-tauri/.cargo/config.toml.
+      - name: Rust tests
+        working-directory: src-tauri
+        shell: bash
+        run: cargo test ${{ matrix.features && format('--features {0}', matrix.features) || '' }}
+
+      - name: Build installer
+        shell: bash
+        run: npx tauri build ${{ matrix.features && format('--features {0}', matrix.features) || '' }}
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: transcribe-${{ matrix.name }}
+          path: |
+            src-tauri/target/release/bundle/nsis/*.exe
+            src-tauri/target/release/bundle/msi/*.msi
+            src-tauri/target/release/bundle/dmg/*.dmg
+          if-no-files-found: error
