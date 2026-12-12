@@ -41,6 +41,18 @@ jobs:
           node-version: 22
           cache: npm
 
+      # Windows: build in a short folder. whisper.cpp's Vulkan build nests folders so deep that the
+      # paths pass Windows' 260-character limit (MSBuild error FTK1011) under the repo's target folder.
+      - name: Choose build folder
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            echo "CARGO_TARGET_DIR=C:\\t" >> "$GITHUB_ENV"
+            echo "T=C:/t" >> "$GITHUB_ENV"
+          else
+            echo "T=src-tauri/target" >> "$GITHUB_ENV"
+          fi
+
       - uses: dtolnay/rust-toolchain@stable
 
       - uses: Swatinem/rust-cache@v2
@@ -90,7 +102,7 @@ jobs:
         with:
           name: transcribe-${{ matrix.name }}
           path: |
-            src-tauri/target/release/bundle/nsis/*.exe
-            src-tauri/target/release/bundle/msi/*.msi
-            src-tauri/target/release/bundle/dmg/*.dmg
+            ${{ env.T }}/release/bundle/nsis/*.exe
+            ${{ env.T }}/release/bundle/msi/*.msi
+            ${{ env.T }}/release/bundle/dmg/*.dmg
           if-no-files-found: error
