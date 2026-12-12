@@ -89,10 +89,18 @@ jobs:
 
       - name: Install Vulkan SDK
         if: matrix.features == 'vulkan'
-        uses: humbletim/install-vulkan-sdk@v1.2
+        uses: jakoch/install-vulkan-sdk-action@v1
         with:
-          version: latest
+          install_runtime: true
           cache: true
+
+      # Fail early with a clear message if the SDK isn't where whisper.cpp's CMake looks for it.
+      - name: Check Vulkan SDK
+        if: matrix.features == 'vulkan'
+        shell: bash
+        run: |
+          echo "VULKAN_SDK=$VULKAN_SDK"
+          ls "$VULKAN_SDK/Include/vulkan/vulkan.h" "$VULKAN_SDK/Lib/vulkan-1.lib"
 
       - run: npm ci
       - run: npm test
